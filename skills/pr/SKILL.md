@@ -1,8 +1,8 @@
 ---
 name: pr
 argument-hint: "[branch name or title]"
-allowed-tools: Bash(gh *), Bash(jj *), Read, Grep, Glob, Skill
-description: Open or update a GitHub pull request from a jj repo - names the bookmark after the tracker issue, pushes it, writes a terse PR body that links the issue (closing it only when the work finishes it), and seeds a PR from a GitHub issue (#N). Use whenever the user wants a PR opened, pushed, updated or sent for review, and when /task implement or /todo implement hands finished work over. Every PR targets the default branch; work built on another open PR waits for it or joins it rather than stacking. Committing is /skills:jj; what happens after the merge is /wrapup.
+allowed-tools: Bash(gh *), Bash(jj *), Read, Grep, Glob, Skill, PushNotification
+description: Open or update a GitHub pull request from a jj repo - names the bookmark after the tracker issue, pushes it, writes a terse PR body that links the issue (closing it only when the work finishes it), seeds a PR from a GitHub issue (#N), then watches the PR until it ends - offering fixes for red checks and requested changes, and running /skills:wrapup once it merges. Use whenever the user wants a PR opened, pushed, updated or sent for review, and when /task implement or /todo implement hands finished work over. Every PR targets the default branch; work built on another open PR waits for it or joins it rather than stacking. Committing is /skills:jj; the post-merge checks themselves are /wrapup.
 ---
 
 # GitHub PR Creation & Update
@@ -44,10 +44,11 @@ Report in this order — a stopped run gives the push command in place of the UR
 2. What changed, per commit.
 3. What the tests checked.
 4. What is left after merge — deploys, follow-ups, notes for the tracker.
+5. One line saying the session is watching the PR (step 6) and will wrap up when it merges.
 
 ## Workflow
 
-The happy path is short — five steps. Skip the references unless their signal fires.
+The happy path is short — five steps, then a sixth that runs in the background. Skip the references unless their signal fires.
 
 ### 1. Validate
 
@@ -120,6 +121,45 @@ gh pr comment <pr-number> --body "Updated with latest changes"
 
 Return the PR URL.
 
+### 6. Watch until it ends
+
+After a push the PR waits on CI, review and a merge, and this session wrote the code, so it is
+best placed to act on each. Arm a watcher after every run that pushed, new PR or update, unless
+one for this PR is already running in this session. A run that stopped before pushing has
+nothing to watch.
+
+Run it with `run_in_background`. It polls once a minute without spending a turn, has no time
+cap, and exits with one line only when the session has something to do. It starts from the
+PR's current state, so a review or red check that was already there doesn't wake it again.
+
+```bash
+q='[.state, (.reviewDecision // ""), (if any(.statusCheckRollup[]?; (.conclusion // .state // "") | test("FAILURE|ERROR|TIMED_OUT|CANCELLED|ACTION_REQUIRED|STARTUP_FAILURE")) then "red" else "ok" end)] | join(" ")'
+v() { gh pr view <N> --json state,reviewDecision,statusCheckRollup --jq "$q"; }
+prev=$(v); while sleep 60; do
+  s=$(v) || continue
+  if [ "$s" != "$prev" ]; then
+    case "$s" in OPEN*CHANGES_REQUESTED*|OPEN*red) echo "$s"; break ;; OPEN*) ;; *) echo "$s"; break ;; esac
+  fi
+  prev=$s
+done
+```
+
+Its exit notification brings the session back:
+
+- **`MERGED`** → invoke `/skills:wrapup #<N>`, unless this session already wrapped `#<N>` up:
+  an `/overview` guide with `auto_wrapup` can send that first.
+- **`CLOSED`** → one line saying it closed unmerged. Nothing to wrap up.
+- **`red`** → read `gh pr checks <N>` and the failing run's `gh run view <id> --log-failed`,
+  name the cause, and offer the fix.
+- **`CHANGES_REQUESTED`** → read the review and its unresolved threads, say what each asks,
+  and offer to address them.
+
+For the last two, arm the watcher again so it still sees the merge, and send a
+`PushNotification` since the run now waits on the user. Commit and push a fix only on their yes:
+they may be reviewing the PR as it stands, and the update run that ships it finds this watcher
+running and leaves it. A closed session takes its watcher with it; `/overview`'s `auto_wrapup`
+is the fallback there.
+
 ## When to Read References
 
 Don't read these by default — only when the signal in parentheses is present.
@@ -128,7 +168,7 @@ Don't read these by default — only when the signal in parentheses is present.
 - `references/workspaces.md` — `Repo info` shows `origin <url>` (secondary jj workspace) instead of JSON. Covers slug extraction and `-R owner/repo` for every `gh` call.
 - `references/templates.md` — when writing the PR description body. Covers project template paths and the fallback.
 
-Most PRs trigger none of these. The 5-step workflow above is enough.
+Most PRs trigger none of these. The workflow above is enough.
 
 ## Branch Naming
 

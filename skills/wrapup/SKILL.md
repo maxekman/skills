@@ -1,7 +1,7 @@
 ---
 name: wrapup
 argument-hint: "[#N, PR url, or bookmark]"
-allowed-tools: Bash(jj *), Bash(gh *), Bash(curl *), Read, Grep, Glob, Skill
+allowed-tools: Bash(jj *), Bash(gh *), Bash(curl *), Read, Grep, Glob, Skill, TaskStop, PushNotification
 description: Post-merge wrap-up for a GitHub PR. Fetches and moves onto a fresh change on trunk when nothing else is in flight, confirms the merge actually reached dev or staging (the deploy and smoke runs it triggered, plus a read-only health probe), and lists the work the PR left behind - unresolved review threads, unchecked PR-body items, tracker issues that did not close, open TODO.md items, new TODO/FIXME lines. Use whenever the user says a PR merged, landed, or went in, asks to wrap up or clean up after a merge, asks what is left from #N, or wants to know whether staging picked up the change, even without the words "wrap up". Opening or updating a PR belongs to /skills:pr; choosing what to work on next belongs to /backlog.
 ---
 
@@ -43,7 +43,8 @@ gh pr view <N> --json number,title,url,state,mergedAt,mergeCommit,commits,body,h
 
 Then branch on `state`:
 
-- **MERGED** → continue.
+- **MERGED** → continue. If a `/skills:pr` merge watcher for this PR is still running in this
+  session, stop it with `TaskStop`: there is nothing left for it to see.
 - **OPEN** with `autoMergeRequest` set, or the user said "once it lands" → the merge is minutes
   away, so wait rather than send them back later. Run the wait with `run_in_background`: it
   outlasts a foreground call's timeout, and a bare `sleep` is refused there.
@@ -173,6 +174,12 @@ Then make **one** batched offer covering whichever apply: close the tracker issu
 `Next PR:` line gets the verify offer instead), file follow-ups (via `/skills:task create`, one
 per leftover the user picks), prune finished TODO items (`/skills:todo prune done`). Act only on
 what the user approves.
+
+When `/skills:pr`'s merge watcher started this run, nobody asked for it and the user may be
+away. Run it in full all the same. A merge says the PR landed, not that the work is done, so
+sort the tracker as step 4 does and make every leftover a follow-up to offer. Send a
+`PushNotification` when the report ends with an offer, so the user knows a yes is waiting; a
+wrap-up with nothing to approve stays quiet.
 
 When the PR closed a tracker issue or went out in a release — a sign that someone outside the
 team is waiting on it — add one line: `Explain it to stakeholders: /skills:recap #<N>`. Offer
